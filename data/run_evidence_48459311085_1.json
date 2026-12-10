@@ -1,0 +1,22 @@
+{
+  "shared_collector_version": "COMMON-MARKET-DATA-0.1.2",
+  "shared_module_sha256": "3b33c40f2e2366d105e2f7c5cc9dd294df3d6617bae0a7922190e9f5817f9734",
+  "run_id": "48459311085",
+  "run_attempt": 1,
+  "code_sha": "ff66413a71507ce9960df549a917d2687ba72a90",
+  "status": "SOURCE_OUTPUT_PRESERVED",
+  "files": [
+    {
+      "path": "latest_status.json",
+      "size_bytes": 462,
+      "sha256": "eabbf5031abea5272bf6b132d1cf939545e838514439ac40c6015987dc126383"
+    },
+    {
+      "path": "pipeline_audit_20261210.json",
+      "size_bytes": 462,
+      "sha256": "eabbf5031abea5272bf6b132d1cf939545e838514439ac40c6015987dc126383"
+    }
+  ],
+  "official_prediction": false,
+  "orders_sent": 0
+}
