@@ -34,11 +34,18 @@ def code(t):
  if not re.fullmatch(r'[0-9A-Z]{6}',str(t)):raise ValueError('Invalid ticker')
  return t
 
-def get_bytes(url):
+def get_bytes(url, *, window_day=None):
  last=None
  for n in range(2):
+  timeout=20
+  if window_day is not None:
+   now=dt.datetime.now(TZ)
+   require_evening_window(now,window_day)
+   remaining=(now.replace(hour=22,minute=0,second=0,microsecond=0)-now).total_seconds()
+   if remaining<=0:raise RuntimeError('NO_COLLECTION_TIME_REMAINING')
+   timeout=min(timeout,remaining)
   try:
-   with urllib.request.urlopen(urllib.request.Request(url,headers=HEADERS),timeout=20) as r:
+   with urllib.request.urlopen(urllib.request.Request(url,headers=HEADERS),timeout=timeout) as r:
     b=r.read(MAX_RESPONSE+1)
     if len(b)>MAX_RESPONSE:raise ValueError('Source response exceeded bound')
     return b
@@ -175,11 +182,13 @@ def collect(start,end,out_dir,tickers=None,*,workers=2,shard_index=0,shard_count
    if start!=end:raise RuntimeError('Regular evening collection requires one same-day date')
    require_evening_window(started,end)
   except (ValueError,RuntimeError) as error:
-   write_json(root/'collection_window_guard.json',{'status':'BLOCKED','observed_at_kst':started.isoformat(),'target_date':end,'error':str(error),'source_requests_sent':0,'official_prediction':False,'orders_sent':0})
+   write_json(root/'collection_window_guard.json',{'status':'BLOCKED','observed_at_kst':started.isoformat(),
+    'run_id':os.getenv('GITHUB_RUN_ID'),'attempt':os.getenv('GITHUB_RUN_ATTEMPT'),
+    'checkout_sha':os.getenv('SOURCE_CODE_SHA'),'event':os.getenv('GITHUB_EVENT_NAME'),'target_date':end,'error':str(error),'source_requests_sent':0,'official_prediction':False,'orders_sent':0})
    raise
  def source_bytes(url):
   if enforce_window:require_evening_window(dt.datetime.now(TZ),end)
-  return get_bytes(url)
+  return get_bytes(url,window_day=end) if enforce_window else get_bytes(url)
  if tickers is None:
   from shared_market_data import fetch_naver_universe
   universe=fetch_naver_universe(get_json=lambda url:json.loads(source_bytes(url)));tickers=[r['ticker'] for r in universe]
