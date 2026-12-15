@@ -174,3 +174,32 @@ class BridgeTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.go("start",RUN_CREATED="2026-12-13T12:00:00Z")
         self.assertFalse(self.writes)
+
+    def test_read_only_deployment_preflight(self):
+        from evening_bridge import preflight, CLAIM_BRANCH
+        from pathlib import Path
+        import base64
+        protected = True
+        installed = True
+        def get(method,path,token):
+            self.assertEqual(method,"GET")
+            if path.endswith("/branches/main"):
+                return 200,dict(commit=dict(sha="a"*40))
+            if path.endswith("/branches/"+CLAIM_BRANCH):
+                return 200,dict(name=CLAIM_BRANCH,protected=protected)
+            if "/actions/workflows/" in path:
+                return 200,dict(state="active",path=".github/workflows/"+path.split("/")[-1])
+            name=path.split("/contents/")[1].split("?")[0]
+            if name=="evening_bridge.py":
+                body=Path(__file__).with_name(name).read_bytes()
+            else:
+                phase="full" if name.endswith("/full_universe_v2.yml") else "start"
+                body=("   run: python evening_bridge.py v2 "+phase).encode() if installed else b"# missing"
+            return 200,dict(path=name,encoding="base64",content=base64.b64encode(body).decode())
+        self.assertEqual(preflight("v2",self.env,get)["write_permission"],"NOT_TESTED")
+        installed=False
+        with self.assertRaisesRegex(RuntimeError,"not installed"):
+            preflight("v2",self.env,get)
+        protected=False
+        with self.assertRaisesRegex(RuntimeError,"unprotected"):
+            preflight("v2",self.env,get)

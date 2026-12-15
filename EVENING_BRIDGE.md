@@ -40,3 +40,12 @@ UTC 12시대 밖 생성, 7건은 안에서 생성, 성공 0건. V1 Shared 31건 
 - 롤백은 차기 거래일 전 외부 호출 중지 → 진행/불명 권한 대조 → 검토 패치만 revert.
   당일 재개·소급·기존 권한 삭제 금지. 정규 성공은 동일일 실제 SHA/원문/90%/
   Gate/잠금/백업 원본 일치 후에만 인정.
+
+## 12/15 추가 설치 검사
+외부 실행기에서 python evening_bridge.py v1 preflight (또는 v2 preflight).
+GET 전용으로 승인 SHA, 전용 브랜치 보호 표시, 송수신 코드 바이트,
+활성 workflow 경로와 실행권 단계 설치 여부를 확인한다. CLI send에도 선행한다.
+이는 정적 검사이며 write 권한·실행 순서·보호규칙 유효성·시간 예산을 증명하지 않는다.
+현재 두 저장소 모두 전용 브랜치 조회 결과 Branch not found. 운영 배포 금지.
+test_bridge_git.py: 오프라인 bare Git, 단계별 8개 경쟁 작업, 응답 유실 및 재시작.
+GitHub Contents API 경합은 모의이며 운영 확인이 별도로 필요하다.

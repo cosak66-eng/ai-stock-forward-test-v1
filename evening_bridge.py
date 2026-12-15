@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 KST = ZoneInfo("Asia/Seoul")
@@ -34,6 +35,43 @@ def request(method, path, token, data=None):
         return status, json.loads(response.read() or b"{}")
     finally:
         conn.close()
+
+
+def preflight(model, env, api=request):
+    """GET only. Never infer dispatch or write permission from read access."""
+    repo = "cosak66-eng/ai-stock-forward-test-" + model
+    sha = env["APPROVED_SHA"]
+    if not re.fullmatch("[a-f0-9]{40}", sha):
+        raise ValueError("invalid release SHA")
+    def get(path, credential="ACTIONS_TOKEN"):
+        status, data = api("GET", repo + "/" + path, env[credential])
+        if status != 200:
+            raise RuntimeError("missing installation evidence")
+        return data
+    if get("branches/main")["commit"]["sha"] != sha:
+        raise RuntimeError("release SHA differs from main")
+    branch = get("branches/" + CLAIM_BRANCH, "CLAIM_TOKEN")
+    if branch["name"] != CLAIM_BRANCH or branch["protected"] is not True:
+        raise RuntimeError("execution rights branch absent or unprotected")
+    workflows = [(WORKFLOWS[model], "start")]
+    if model == "v2":
+        workflows.append(("full_universe_v2.yml","full"))
+    def source(path):
+        blob = get("contents/" + path + "?ref=" + sha)
+        if blob.get("encoding") != "base64" or blob.get("path") != path:
+            raise RuntimeError("unverified source")
+        return base64.b64decode(blob["content"]).decode()
+    if source("evening_bridge.py").encode() != Path(__file__).read_bytes():
+        raise RuntimeError("sender and receiver code differ")
+    for name, phase in workflows:
+        path = ".github/workflows/" + name
+        info = get("actions/workflows/" + name)
+        if info["state"] != "active" or info["path"] != path:
+            raise RuntimeError("inactive workflow or wrong path")
+        body = source(path)
+        if ("run: python evening_bridge.py " + model + " " + phase) not in [line.strip() for line in body.splitlines()]:
+            raise RuntimeError("execution guard not installed")
+    return {"model":model, "sha":sha, "read_check":"PASS", "write_permission":"NOT_TESTED"}
 
 
 def run(model, phase, env, api=request, clock=lambda: dt.datetime.now(KST)):
@@ -142,4 +180,8 @@ def run(model, phase, env, api=request, clock=lambda: dt.datetime.now(KST)):
 
 
 if __name__ == "__main__":
-    run(sys.argv[1], sys.argv[2], os.environ)
+    model, phase = sys.argv[1:]
+    if phase in ("preflight", "send"):
+        print(json.dumps(preflight(model, os.environ)))
+    if phase != "preflight":
+        run(model, phase, os.environ)
