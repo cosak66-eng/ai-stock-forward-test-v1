@@ -1,0 +1,105 @@
+"""Single-use daily admission for GitHub-hosted collectors. No long-lived secrets."""
+import base64
+import datetime as dt
+import http.client
+import json
+import os
+import re
+import subprocess
+import sys
+from zoneinfo import ZoneInfo
+
+KST = ZoneInfo("Asia/Seoul")
+RIGHTS = "evening-execution-rights"
+WORK = {"v1": "shared_evening_collection.yml", "v2": "v2_schedule_full_universe.yml",
+        "full": "full_universe_v2.yml"}
+
+
+def require(value, reason):
+    if not value:
+        raise RuntimeError(reason)
+
+
+def api(method, path, data=None):
+    conn = http.client.HTTPSConnection("api.github.com", timeout=10)
+    try:
+        conn.request(method, "/repos/" + path, json.dumps(data) if data else None,
+                     {"Authorization": "Bearer " + os.environ["CLOUD_TOKEN"],
+                      "User-Agent": "evening-admission", "Content-Type": "application/json"})
+        res = conn.getresponse()
+        require(res.status == (201 if method == "PUT" else 200),
+                f"admission HTTP {res.status}; do not retry")
+        return json.loads(res.read())
+    finally:
+        conn.close()
+
+
+def admit(kind, env, checkout, call=api, clock=lambda: dt.datetime.now(KST)):
+    model = "v1" if kind == "v1" else "v2"
+    repo = "cosak66-eng/ai-stock-forward-test-" + model
+    owner, sha = env["GITHUB_RUN_ID"], env["GITHUB_SHA"]
+    event = "workflow_dispatch" if kind == "full" else "schedule"
+    require(env["GITHUB_REPOSITORY"] == repo and env["GITHUB_REF"] == "refs/heads/main"
+            and env["GITHUB_RUN_ATTEMPT"] == "1" and env["GITHUB_EVENT_NAME"] == event
+            and re.fullmatch("[1-9][0-9]*", owner) and re.fullmatch("[a-f0-9]{40}", sha)
+            and sha == checkout, "untrusted event, attempt or checkout")
+    now = clock().astimezone(KST)
+    day = now.date().isoformat()
+    start = now.replace(hour=21, minute=0, second=0, microsecond=0)
+    latest = start + dt.timedelta(minutes=20 if kind != "full" else 25)
+    def check():
+        t = clock().astimezone(KST)
+        require(start.weekday() < 5 and start <= t < latest, "outside admission budget")
+        return t
+    check()
+    def run(rid, role, trigger):
+        row = call("GET", repo + "/actions/runs/" + rid)
+        created = dt.datetime.fromisoformat(row["created_at"].replace("Z", "+00:00"))
+        require(row["id"] == int(rid) and row["run_attempt"] == 1
+                and row["head_sha"] == sha and row["head_branch"] == "main"
+                and row["event"] == trigger and row["status"] == "in_progress"
+                and row["path"] == ".github/workflows/" + WORK[role]
+                and start <= created <= check(), "wrong run, date or source")
+        return created
+    created = run(owner, kind, event)
+    root = repo + "/contents/claims/" + model + "/" + day + "/"
+    def read(phase):
+        row = call("GET", root + phase + ".json?ref=" + RIGHTS)
+        return json.loads(base64.b64decode(row["content"]))
+    def proof(rid):
+        return dict(owner=rid, trade_day=day, code_sha=sha)
+    if kind == "full":
+        parent = env["PARENT_ID"]
+        require(env["GITHUB_ACTOR"] == "github-actions[bot]" and re.fullmatch("[1-9][0-9]*", parent)
+                and read("start") == proof(parent)
+                and run(parent, model, "schedule") <= created, "invalid scheduler parent")
+        phase = "full"
+    else:
+        cron = env["SLOT"]
+        require(cron in ("0 12 * * 1-5", "7 12 * * 1-5"), "unknown schedule")
+        if cron.startswith("7 "):
+            require(created >= start + dt.timedelta(minutes=7), "early fallback")
+            history = call("GET", repo + "/actions/workflows/" + WORK[model] +
+                           "/runs?branch=main&event=schedule&per_page=100&created=" +
+                           day + "T12:00:00Z.." + day + "T12:59:59Z")
+            require(history["total_count"] == 1 and
+                    [r["id"] for r in history["workflow_runs"]] == [int(owner)],
+                    "existing schedule or ambiguous history")
+        phase = "start"
+    require(call("GET", repo + "/branches/main")["commit"]["sha"] == sha, "main advanced")
+    check()
+    # Single create without a file SHA. Conflicts and lost replies are terminal.
+    body = dict(branch=RIGHTS, message=f"{model} {day} {phase} {owner}",
+                content=base64.b64encode(json.dumps(proof(owner)).encode()).decode())
+    result = call("PUT", root + phase + ".json", body)
+    require(result["commit"]["sha"] and read(phase) == proof(owner), "claim not verified")
+    print(json.dumps(dict(proof(owner), kind=kind, checked=check().isoformat(),
+                          created=created.isoformat(), claim=result["commit"]["sha"])))
+    return day
+
+
+if __name__ == "__main__":
+    head = subprocess.check_output(["git","rev-parse","HEAD"], text=True).strip()
+    day = admit(sys.argv[1], os.environ, head)
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        print("day=" + day, file=out)
