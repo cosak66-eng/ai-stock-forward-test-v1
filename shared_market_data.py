@@ -39,7 +39,7 @@ def request_bytes(url,headers=None,timeout=30,tries=4):
             delay=min(20.0,1.5*2**attempt)
             if retry.isdecimal():delay=max(delay,min(60.0,float(retry)))
             time.sleep(delay+random.random()*.5)
-    raise RuntimeError(f'request failed after {attempt+1} attempts: {url} :: {last}')
+    raise RuntimeError(f'request failed after {attempt+1} attempts: {url} :: {last}') from last
 
 def decode_text(raw,charset=''):
     for encoding in (charset,'utf-8-sig','euc-kr','cp949'):

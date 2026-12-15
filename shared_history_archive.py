@@ -10,6 +10,7 @@ import os, re, time, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from source_http_evidence import preserve_failure
+import evening_source as es
 
 VERSION='COMMON-HISTORY-ARCHIVE-0.1.0'
 TZ=ZoneInfo('Asia/Seoul')
@@ -36,7 +37,7 @@ def code(t):
 
 def get_bytes(url, *, window_day=None):
  last=None
- for n in range(2):
+ for n in range(1 if url.startswith(es.ROOT) and "/paged?" not in url else 2):
   timeout=20
   if window_day is not None:
    now=dt.datetime.now(TZ)
@@ -54,7 +55,7 @@ def get_bytes(url, *, window_day=None):
    last=e
    if getattr(e,'code',None) in (400,401,403,404):break
    if n==0:time.sleep(2)
- raise RuntimeError(type(last).__name__+': '+str(last)[:300])
+ raise RuntimeError(type(last).__name__+': '+str(last)[:300]) from last
 
 def decode(b):
  for enc in ('utf-8-sig','euc-kr','cp949'):
@@ -114,7 +115,7 @@ def raw_request(root,label,url,get=get_bytes):
  write_json(root/(label+'.request.json'),record)
  return b
 
-def collect_ticker(ticker,start,end,root,*,get=get_bytes,max_pages=32):
+def collect_ticker(ticker,start,end,root,*,get=get_bytes,max_pages=32,evening=False):
  code(ticker);iso(start);iso(end);root=Path(root)/ticker;root.mkdir(parents=True,exist_ok=True)
  if (root/'audit.json').exists():raise ValueError('Refuse to overwrite ticker archive')
  result={'ticker':ticker,'start_date':start,'end_date':end,'version':VERSION,
@@ -131,12 +132,34 @@ def collect_ticker(ticker,start,end,root,*,get=get_bytes,max_pages=32):
   result['price_source_min_date']=min(source_dates,default=None)
   if not source_dates:result['errors']['price']='DATA NOT AVAILABLE: empty source history'
   elif not result['price_range_boundary_reached']:result['errors']['price']='TRUNCATED_PRICE_HISTORY'
- except Exception as e:result['errors']['price']=type(e).__name__+': '+str(e)[:400]
+ except Exception as e:
+  if evening and es.was_404(e):
+   result['chart_reference_status']='HTTP_404_EVENING_SOURCE_REQUIRED'
+  else:result['errors']['price']=type(e).__name__+': '+str(e)[:400]
  try:
   seen=set();previous_min=None;boundary=False
   for page in range(max_pages):
    url=FLOW.format(ticker=ticker)+'?'+urllib.parse.urlencode({'exchangeType':'krx','size':200,'index':page})
-   raw=raw_request(root,f'flow_{page:03d}',url,get);payload=json.loads(raw)
+   try:
+    raw=raw_request(root,f'flow_{page:03d}',url,get)
+   except (RuntimeError, OSError) as exc:
+    if not evening or page or start!=end or not es.was_404(exc):raise
+    if es.window_day(dt.datetime.now(TZ))!=end:raise
+    result['primary_404_url']=url
+    url=es.alternate(ticker,False)
+    result['alternate_url']=url
+    raw=raw_request(root,'flow_000_alt',url,get)
+    es.check_alternate(json.loads(raw),ticker,end)
+   payload=json.loads(raw)
+   if evening:
+    result['price_basis']=es.BASIS
+    observed=dt.datetime.now(TZ)
+    if es.window_day(observed)!=end:raise ValueError('Outside target evening')
+    result['observed_at_kst']=observed.isoformat()
+    result['source_url']=url
+    if start!=end or not payload.get('items') or day(payload['items'][0]['localTradedAt'])!=end:
+     raise ValueError('No current-day NAVER evening observation')
+    result['regular_close_reference']=number((payload['items'][0].get('krx') or {}).get('regularMarketClosingPrice'))
    page_rows,dates,has_next=parse_flows(payload,ticker,start,end)
    for row in page_rows:
     if row['date'] in seen:raise ValueError('Duplicate flow date across pages')
@@ -154,10 +177,29 @@ def collect_ticker(ticker,start,end,root,*,get=get_bytes,max_pages=32):
   if not boundary:result['errors']['flow']='TRUNCATED_FLOW_HISTORY: page bound reached'
   if not flows:result['errors']['flow']='DATA NOT AVAILABLE: no KRX rows in requested range'
  except Exception as e:result['errors']['flow']=type(e).__name__+': '+str(e)[:400]
+ if evening:
+  # Keep the chart only as evidence; never substitute its close for the evening mark.
+  result['chart_close_reference']=prices[0]['close'] if len(prices)==1 else None
+  if (len(flows)!=1 or flows[0]['date']!=end or result['errors'].get('flow')
+      or not flows[0]['close'] or not flows[0]['volume']
+      or any(flows[0][k] is None for k in ('foreign_net_buy_quantity','institution_net_buy_quantity'))):
+   result['errors']['evening']='Missing or invalid evening KRX price/flow'
+   prices=[]
+  else:
+   f=flows[0]
+   result['regular_differs']=None if result['regular_close_reference'] is None else result['regular_close_reference']!=f['close']
+   result['chart_differs']=None if result['chart_close_reference'] is None else result['chart_close_reference']!=f['close']
+   prices=[dict(date=end,close=f['close'],volume=f['volume'],price_basis=es.BASIS,
+                observed_at_kst=result['observed_at_kst'],trading_value=None)]
+   f['price_basis']=es.BASIS
  for name,rows in [('prices',prices),('flows',sorted(flows,key=lambda r:r['date']))]:
   write_gzip(root/(name+'.jsonl.gz'),b''.join((json.dumps(r,ensure_ascii=False,separators=(',',':'))+'\n').encode() for r in rows))
   result[name+'_rows']=len(rows);result[name+'_first_date']=min((r['date'] for r in rows),default=None);result[name+'_last_date']=max((r['date'] for r in rows),default=None)
  price_map={r['date']:r for r in prices};common=[r for r in flows if r['date'] in price_map]
+ if evening:
+  # Independent chart parity is a diagnostic, not a comparison against ourselves.
+  common=[r for r in common if result['chart_close_reference'] is not None]
+  price_map={end:{'close':result['chart_close_reference']}}
  result['price_flow_common_dates']=len(common)
  result['price_flow_close_mismatches']=sum(r['close'] is not None and r['close']!=price_map[r['date']]['close'] for r in common)
  result['flow_complete_rows']=sum(all(r[k] is not None for k in ('foreign_net_buy_quantity','institution_net_buy_quantity','volume')) for r in flows)
@@ -198,7 +240,7 @@ def collect(start,end,out_dir,tickers=None,*,workers=2,shard_index=0,shard_count
   'universe_basis':'CURRENT_LISTED_ONLY_NOT_POINT_IN_TIME','delisted_universe_verified':False,'shard_index':shard_index,'shard_count':shard_count})
  results=[]
  with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-  futures={ex.submit(collect_ticker,t,start,end,root/'tickers',get=source_bytes):t for t in selected}
+  futures={ex.submit(collect_ticker,t,start,end,root/'tickers',get=source_bytes,evening=enforce_window):t for t in selected}
   for future in concurrent.futures.as_completed(futures):
    try:result=future.result()
    except Exception as e:result={'ticker':futures[future],'status':'PARTIAL_OR_MISSING','errors':{'worker':str(e)}}
@@ -210,6 +252,7 @@ def collect(start,end,out_dir,tickers=None,*,workers=2,shard_index=0,shard_count
   try:require_evening_window(finished,end);window_pass=True
   except (ValueError,RuntimeError):pass
  summary={'version':VERSION,'research_only':True,'official_prediction':False,'orders_sent':0,'start_date':start,'end_date':end,
+  'price_basis':es.BASIS if enforce_window else 'HISTORICAL',
   'collection_started_at_kst':started.isoformat(),'collection_finished_at_kst':finished.isoformat(),'enforce_window':enforce_window,'collection_window_pass':window_pass,
   'run_id':os.getenv('GITHUB_RUN_ID'),'attempt':os.getenv('GITHUB_RUN_ATTEMPT'),'code_sha':os.getenv('GITHUB_SHA'),
   'selected':len(selected),'completed':len(results),'available_history':sum(r['status']=='AVAILABLE_HISTORY_ARCHIVED' for r in results),
