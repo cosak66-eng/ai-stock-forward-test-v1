@@ -1,1 +1,0 @@
-# V1.0 collector uses Python standard library only.
