@@ -1,5 +1,5 @@
 """Review-only adapter. No scheduler installed. Run only on a trusted host/main.
-Requires an independent private, append-only claims repo, not the signal ledger.
+Requires a protected, isolated claims branch per repository, never main or ledger.
 No retries: timeouts, collisions and unknown outcomes consume the slot.
 """
 import base64
@@ -12,7 +12,7 @@ import sys
 from zoneinfo import ZoneInfo
 
 KST = ZoneInfo("Asia/Seoul")
-CLAIMS = "cosak66-eng/ai-stock-execution-claims"
+CLAIM_BRANCH = "evening-execution-rights"
 WORKFLOWS = {
     "v1": "shared_evening_collection.yml",
     "v2": "v2_schedule_full_universe.yml",
@@ -59,13 +59,16 @@ def run(model, phase, env, api=request, clock=lambda: dt.datetime.now(KST)):
     current = check()
     root = repo + "/actions/workflows/" + workflow
     token = env["ACTIONS_TOKEN"]
+    # A distinct private orphan branch; absence is a hard stop, never initialize implicitly.
+    claims = repo + "/contents/claims/" + model
+    ref = "?ref=" + CLAIM_BRANCH
     expected = {"trade_day": day.isoformat(), "code_sha": sha}
     if phase == "send":
         grace = int(env["GRACE_SECONDS"])
         if not 0 < grace < 3600 - budget or current < start + dt.timedelta(seconds=grace):
             raise RuntimeError("native scheduler grace not elapsed")
         # No dispatch if a native start already holds the shared collection right.
-        status, entries = api("GET", CLAIMS + f"/contents/{model}?ref=main", env["CLAIM_TOKEN"])
+        status, entries = api("GET", claims + ref, env["CLAIM_TOKEN"])
         if status != 200 or not isinstance(entries, list) or len(entries) >= 1000:
             raise RuntimeError("claim directory not verifiable")
         if any(entry["name"] == day.isoformat() for entry in entries):
@@ -74,9 +77,15 @@ def run(model, phase, env, api=request, clock=lambda: dt.datetime.now(KST)):
             status, row = api("GET", path, token)
             if status != 200 or row[field] != value or (field == "name" and row["commit"]["sha"] != sha):
                 raise RuntimeError("inactive workflow or moved main")
-        status, runs = api("GET", root + "/runs?created=" + day.isoformat() + "&per_page=1", token)
-        if status != 200 or runs["total_count"] != 0 or runs["workflow_runs"] != []:
-            raise RuntimeError("existing run or ambiguous history")
+        # A previous day's delayed failure may be created in this UTC day.
+        # Block outstanding work of any age and all runs in the actual window.
+        checks = ["status=" + state for state in
+                  ("queued", "in_progress", "waiting", "pending", "requested")]
+        checks.append(f"created={day}T12:00:00Z..{day}T12:59:59Z")
+        for query in checks:
+            status, runs = api("GET", root + "/runs?branch=main&per_page=1&" + query, token)
+            if status != 200 or runs["total_count"] != 0 or runs["workflow_runs"] != []:
+                raise RuntimeError("existing run or ambiguous history")
         owner = "trusted-clock"
     else:
         owner = env["GITHUB_RUN_ID"]
@@ -85,12 +94,20 @@ def run(model, phase, env, api=request, clock=lambda: dt.datetime.now(KST)):
                 or env["GITHUB_SHA"] != sha or env["GITHUB_RUN_ATTEMPT"] != "1"
                 or not re.fullmatch("[1-9][0-9]*", owner)):
             raise RuntimeError("untrusted run")
+        status, info = api("GET", repo + "/actions/runs/" + owner, token)
+        created = dt.datetime.fromisoformat(info["created_at"].replace("Z", "+00:00"))
+        target = "full_universe_v2.yml" if phase == "full" else workflow
+        if (status != 200 or created.utcoffset() is None or not start <= created <= check()
+                or info["id"] != int(owner) or info["run_attempt"] != 1
+                or info["head_sha"] != sha or info["head_branch"] != "main"
+                or info["event"] != event or info["path"] != ".github/workflows/" + target):
+            raise RuntimeError("run identity or creation window mismatch")
         if phase == "full":
             parent = env["PARENT_ID"]
             if (event != "workflow_dispatch" or env["GITHUB_ACTOR"] != "github-actions[bot]"
                     or not re.fullmatch("[1-9][0-9]*", parent)):
                 raise RuntimeError("untrusted Full")
-            status, record = api("GET", CLAIMS + f"/contents/{model}/{day}/start.json?ref=main",
+            status, record = api("GET", claims + f"/{day}/start.json" + ref,
                                  env["CLAIM_TOKEN"])
             proof = json.loads(base64.b64decode(record["content"]))
             if status != 200 or proof != dict(expected, owner=parent):
@@ -99,7 +116,7 @@ def run(model, phase, env, api=request, clock=lambda: dt.datetime.now(KST)):
             if (not env["CLOCK_ACTOR"] or env["GITHUB_ACTOR"] != env["CLOCK_ACTOR"]
                     or env["INPUT_DAY"] != day.isoformat() or env["INPUT_SHA"] != sha):
                 raise RuntimeError("unauthorized or stale fallback")
-            status, record = api("GET", CLAIMS + f"/contents/{model}/{day}/send.json?ref=main",
+            status, record = api("GET", claims + f"/{day}/send.json" + ref,
                                  env["CLAIM_TOKEN"])
             if status != 200 or json.loads(base64.b64decode(record["content"])) != dict(expected, owner="trusted-clock"):
                 raise RuntimeError("unverified fallback sender")
@@ -110,8 +127,8 @@ def run(model, phase, env, api=request, clock=lambda: dt.datetime.now(KST)):
     check()
     proof = json.dumps(dict(expected, owner=owner), sort_keys=True).encode()
     # No sha: create only. Never delete a claim, even on failure.
-    status, result = api("PUT", CLAIMS + f"/contents/{model}/{day}/{phase}.json",
-                         env["CLAIM_TOKEN"], {"message": f"{day} {model} {phase}", "branch": "main",
+    status, result = api("PUT", claims + f"/{day}/{phase}.json",
+                         env["CLAIM_TOKEN"], {"message": f"{day} {model} {phase}", "branch": CLAIM_BRANCH,
                          "content": base64.b64encode(proof).decode()})
     if status != 201 or not result["commit"]["sha"]:
         raise RuntimeError("claim not confirmed")

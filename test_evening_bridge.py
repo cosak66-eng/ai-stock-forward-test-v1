@@ -19,6 +19,7 @@ class BridgeTests(unittest.TestCase):
         self.now = dt.datetime(2026,12,14,12,5,tzinfo=dt.timezone.utc)
         self.writes = {}
         self.calls = []
+        self.ctx = threading.local()
         self.lock = threading.Lock()
         self.lost = False
         self.busy = False
@@ -30,16 +31,21 @@ class BridgeTests(unittest.TestCase):
     def api(self,method,path,token,data=None):
         with self.lock:
             if method=="GET":
+                if "/actions/runs/" in path:
+                    return 200,self.ctx.run
                 if path.endswith("/branches/main"):
                     return 200, dict(name="main", commit=dict(sha="a"*40))
                 if "/runs?" in path:
                     return 200, dict(total_count=int(self.busy),workflow_runs=[])
                 if "/contents/" in path:
+                    self.assertTrue(path.endswith("?ref=evening-execution-rights"))
                     if not path.split("?")[0].endswith(".json"):
                         return 200, [dict(name=k.split("/")[-2]) for k in self.writes if k.startswith(path.split("?")[0]+"/")]
                     return 200,self.writes[path.split("?")[0]]
                 return 200,dict(state="active")
             if method=="PUT":
+                self.assertEqual(data["branch"],"evening-execution-rights")
+                self.assertIn("/contents/claims/",path)
                 self.assertNotIn("sha",data)
                 if path in self.writes:
                     raise RuntimeError("collision")
@@ -54,7 +60,14 @@ class BridgeTests(unittest.TestCase):
             return 204,{}
 
     def go(self,phase="send",model="v2",**changes):
-        run(model,phase,dict(self.env,**changes),self.api,lambda:self.now)
+        env=dict(self.env,**changes)
+        from evening_bridge import WORKFLOWS
+        job="full_universe_v2.yml" if phase=="full" else WORKFLOWS[model]
+        self.ctx.run=dict(created_at=env.get("RUN_CREATED","2026-12-14T12:01:00Z"),
+                          id=int(env["GITHUB_RUN_ID"]),run_attempt=1,head_sha="a"*40,
+                          head_branch="main",event=env["GITHUB_EVENT_NAME"],
+                          path=".github/workflows/"+job)
+        run(model,phase,env,self.api,lambda:self.now)
 
     def test_single_dispatch_after_racing_and_lost_response(self):
         self.lost=True
@@ -139,3 +152,25 @@ class BridgeTests(unittest.TestCase):
             self.go("start",model,GITHUB_REPOSITORY="cosak66-eng/ai-stock-forward-test-"+model)
         self.assertEqual(len(self.writes),4)
         self.assertEqual(len(self.calls),2)
+
+    def test_pending_before_window_blocks_fallback(self):
+        def api(method,path,*args):
+            if "status=queued" in path:
+                return 200, dict(total_count=1,workflow_runs=[{}])
+            return self.api(method,path,*args)
+        with self.assertRaises(RuntimeError):
+            run("v2","send",self.env,api,lambda:self.now)
+        self.assertFalse(self.calls)
+
+    def test_terminal_pre_window_failure_does_not_consume_today(self):
+        def api(method,path,*args):
+            if "/runs?" in path and "status=" not in path and "T12:00:00Z" not in path:
+                return 200, dict(total_count=1,workflow_runs=[{}])
+            return self.api(method,path,*args)
+        run("v2","send",self.env,api,lambda:self.now)
+        self.assertEqual(len(self.calls),1)
+
+    def test_stale_native_cannot_take_another_day(self):
+        with self.assertRaises(RuntimeError):
+            self.go("start",RUN_CREATED="2026-12-13T12:00:00Z")
+        self.assertFalse(self.writes)

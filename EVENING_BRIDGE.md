@@ -15,10 +15,15 @@ UTC 12시대 밖 생성, 7건은 안에서 생성, 성공 0건. V1 Shared 31건 
   python evening_bridge.py v1 send 또는 v2 send를 호출하는 설계.
   외부 시계와 호출 권한이 없으면 설치 금지. Actions 자체 장애는 우회하지 못한다.
   21시대 접수된 실행이 대기 중이면 무조건 차단. 중복 방지 우선.
-- 독립 private cosak66-eng/ai-stock-execution-claims main에 v1/, v2/가 필요.
-  전용 GitHub App contents 권한은 이 저장소에만 한정. 삭제/갱신 금지 강제,
-  독립 백업, 접근권한 및 보호 환경 검토 전 사용 금지. 연도별 보관 설계 필요
-  (목록 1000건에서 차단). 신호 원장과 혼용 금지. 경합 시 양쪽 모두 실패할 수 있다.
+- 12/15 수정: 별도 저장소 조회 404(부재/권한 구분 불가). 양쪽 모두 각자 저장소의
+  전용 evening-execution-rights 브랜치만 사용하도록 변경. 과거 미실행의 원인으로 단정하지 않는다.
+  운영 승인 전 생성 금지. 적용 시 workflow 없는 고립 브랜치에 claims/v1/ 또는 claims/v2/ 초기화.
+  전용 App은 ruleset으로 main·원장·나머지 ref 쓰기 차단, 토큰은 보호된 실행기에만 제공.
+  경로별 create-only 중계 및 백업/삭제 방지 입증 전에는 설치 금지. 디렉터리 1000건 전 교체 계획 필요.
+  기존 방식과 동시 가동 금지. 송수신이 같은 브랜치를 사용해야 한다.
+  당일 UTC 전일자 조회를 12시대 생성 + 전체 기간의 main 미완료 상태 검사로 분리했다.
+  기동 시 actual run ID/attempt/branch/event/path/SHA와 생성시각 재확인. 수신자 Actions read 필요.
+  생성 시각이 예정일을 보증하지 않으므로 여러 날 지연 가능성이 있으면 세션 인증 보류.
 - 송신 측: SESSION_DAY(공식 KRX 개장일 YYYY-MM-DD), APPROVED_SHA(병합 후
   검증한 전체 main SHA), GRACE_SECONDS, BUDGET_SECONDS, CLAIM_TOKEN,
   ACTIONS_TOKEN(해당 모델 Actions write, Contents read). 수신 측: 패치의
