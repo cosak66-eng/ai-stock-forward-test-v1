@@ -73,3 +73,68 @@ class HistoryArchiveTests(unittest.TestCase):
    self.assertFalse(r['prediction_eligible']);self.assertEqual(r['orders_sent'],0);self.assertFalse((Path(tmp)/'v2_research_ledger').exists())
 
 if __name__=='__main__':unittest.main()
+
+
+def _claim_worker(dbfile, owner, phase='collect', fail=False, **override):
+    import sqlite3
+    from evening_claim import execute_once
+    now = dt.datetime.fromisoformat('2026-12-11T12:00:00+00:00')
+
+    def action(deadline):
+        with open(dbfile+'.calls','a') as calls:
+            calls.write(phase+' '+owner+'\n')
+        if fail:
+            raise TimeoutError('Lost response')
+
+    options = dict(repo='v1', workflow='evening', day=dt.date(2026,12,11),
+                   phase=phase, owner=owner, sessions={dt.date(2026,12,11)},
+                   clock=lambda:now, budget_seconds=900, action=action, test_sqlite=True)
+    options.update(override)
+    return execute_once(lambda:sqlite3.connect(dbfile), **options)
+
+
+class EveningProtectionTests(unittest.TestCase):
+    def test_no_retry_after_deadline(self):
+        now = dt.datetime(2026,11,19,21,59,59,tzinfo=h.TZ)
+        with patch.object(h.dt,'datetime',wraps=dt.datetime) as clock, \
+             patch.object(h.urllib.request,'urlopen',side_effect=TimeoutError) as net, \
+             patch.object(h.time,'sleep'), patch.object(h,'preserve_failure') as log:
+            clock.now.side_effect=[now,now+dt.timedelta(seconds=3)]
+            with self.assertRaisesRegex(RuntimeError,'OUTSIDE_COLLECTION_WINDOW'):
+                h.get_bytes('https://example.invalid',window_day='2026-11-19')
+            self.assertEqual(net.call_count,1)
+            self.assertEqual(net.call_args.kwargs['timeout'],1)
+            log.assert_called_once()
+
+    def setUp(self):
+        import sqlite3
+        from evening_claim import DDL
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path=tmp.name+'/claims.db'
+        db=sqlite3.connect(self.path)
+        db.execute(DDL)
+        db.close()
+
+    def test_concurrent_schedule_and_fallback(self):
+        from concurrent.futures import ProcessPoolExecutor
+        with ProcessPoolExecutor(max_workers=4) as pool:
+            for phase in ('send','collect'):
+                results=[pool.submit(_claim_worker,self.path,str(i),phase) for i in range(12)]
+                self.assertEqual(sum(x.result() for x in results),1)
+        self.assertEqual(len(Path(self.path+'.calls').read_text().splitlines()),2)
+
+    def test_crash_or_lost_reply_no_retry(self):
+        for phase in ('send','collect'):
+            with self.assertRaises(TimeoutError):
+                _claim_worker(self.path,'first',phase,True)
+            self.assertFalse(_claim_worker(self.path,'restart',phase))
+
+    def test_insufficient_budget_holiday_date_and_post_commit_deadline(self):
+        for kwargs in [dict(sessions=set()),dict(budget_seconds=None),dict(budget_seconds=0),
+                       dict(clock=lambda:dt.datetime.fromisoformat('2026-12-11T15:00:00+00:00'))]:
+            self.assertFalse(_claim_worker(self.path,'blocked',**kwargs))
+        times=iter(dt.datetime.fromisoformat('2026-12-11T'+s+'+00:00') for s in ('12:00:00','12:45:00'))
+        self.assertFalse(_claim_worker(self.path,'late',clock=lambda:next(times)))
+        self.assertFalse(_claim_worker(self.path,'restart'))
+        self.assertFalse(Path(self.path+'.calls').exists())
