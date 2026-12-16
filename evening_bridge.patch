@@ -1,6 +1,10 @@
 --- a/.github/workflows/shared_evening_collection.yml
 +++ b/.github/workflows/shared_evening_collection.yml
-@@ -3,8 +3,14 @@
+@@ -1,12 +1,16 @@
+ name: V1 Shared Evening Research Collection
+ on:
+-  push:
+-    branches: ['evening-wake/*']
    schedule:
      # UTC 12:00 = Korea 21:00 = Ulaanbaatar 20:00.
      - cron: '0 12 * * 1-5'
@@ -16,19 +20,24 @@
    pull_request:
      branches: [main]
      paths: ['shared_history_archive.py', 'test_shared_history_archive.py', 'source_http_evidence.py', 'test_source_http_evidence.py', '.github/workflows/shared_evening_collection.yml']
-@@ -16,7 +22,7 @@
+@@ -18,11 +22,7 @@
  jobs:
    admission:
      needs: validate
--    if: github.ref == 'refs/heads/main' && github.event_name == 'schedule' && github.run_attempt == '1'
+-    if: >-
+-      github.run_attempt == '1' &&
+-      ((github.ref == 'refs/heads/main' && github.event_name == 'schedule') ||
+-       (github.event_name == 'push' && github.event.created && github.actor == 'cosak66-eng' &&
+-        startsWith(github.ref, 'refs/heads/evening-wake/')))
 +    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && vars.EVENING_CLOCK_MODE == 'external' && github.actor == vars.EVENING_CLOCK_ACTOR)) && github.run_attempt == '1'
      runs-on: ubuntu-latest
      timeout-minutes: 3
      permissions:
-@@ -31,8 +37,14 @@
+@@ -37,9 +37,14 @@
        - id: claim
          env:
            CLOUD_TOKEN: ${{ github.token }}
+-          WAKE_CREATED: ${{ github.event.created }}
 +          CLOCK_MODE: ${{ vars.EVENING_CLOCK_MODE }}
 +          CLOCK_ACTOR: ${{ vars.EVENING_CLOCK_ACTOR }}
 +          APPROVED_SHA: ${{ vars.APPROVED_EVENING_SHA }}

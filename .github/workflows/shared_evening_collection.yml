@@ -1,5 +1,7 @@
 name: V1 Shared Evening Research Collection
 on:
+  push:
+    branches: ['evening-wake/*']
   schedule:
     # UTC 12:00 = Korea 21:00 = Ulaanbaatar 20:00.
     - cron: '0 12 * * 1-5'
@@ -16,7 +18,11 @@ concurrency:
 jobs:
   admission:
     needs: validate
-    if: github.ref == 'refs/heads/main' && github.event_name == 'schedule' && github.run_attempt == '1'
+    if: >-
+      github.run_attempt == '1' &&
+      ((github.ref == 'refs/heads/main' && github.event_name == 'schedule') ||
+       (github.event_name == 'push' && github.event.created && github.actor == 'cosak66-eng' &&
+        startsWith(github.ref, 'refs/heads/evening-wake/')))
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -31,6 +37,7 @@ jobs:
       - id: claim
         env:
           CLOUD_TOKEN: ${{ github.token }}
+          WAKE_CREATED: ${{ github.event.created }}
           SLOT: ${{ github.event.schedule }}
           PARENT_ID: ${{ inputs.scheduler_run_id }}
         run: python3 -I cloud_admission.py v1
