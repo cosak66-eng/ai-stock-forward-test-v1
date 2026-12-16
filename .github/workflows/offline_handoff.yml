@@ -1,0 +1,19 @@
+name: Offline evening handoff checks
+on:
+  push:
+    branches: ['fix/evening-clock-handoff-20261216']
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: git apply --check evening_bridge.patch
+      - run: python -m unittest -v test_cloud_admission test_evening_bridge test_bridge_git
