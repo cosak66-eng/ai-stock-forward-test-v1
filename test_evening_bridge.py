@@ -190,11 +190,11 @@ class BridgeTests(unittest.TestCase):
             if "/actions/workflows/" in path:
                 return 200,dict(state="active",path=".github/workflows/"+path.split("/")[-1])
             name=path.split("/contents/")[1].split("?")[0]
-            if name=="evening_bridge.py":
+            if name in ("evening_bridge.py", "cloud_admission.py"):
                 body=Path(__file__).with_name(name).read_bytes()
             else:
                 phase="full" if name.endswith("/full_universe_v2.yml") else "start"
-                body=("   run: python evening_bridge.py v2 "+phase).encode() if installed else b"# missing"
+                body=("workflow_dispatch:\n  inputs:\n    trade_day:\n    code_sha:\nCLOCK_MODE: ${{ vars.EVENING_CLOCK_MODE }}\nrun: python3 -I cloud_admission.py "+("v2" if phase=="start" else "full")).encode() if installed else b"# missing"
             return 200,dict(path=name,encoding="base64",content=base64.b64encode(body).decode())
         self.assertEqual(preflight("v2",self.env,get)["write_permission"],"NOT_TESTED")
         installed=False

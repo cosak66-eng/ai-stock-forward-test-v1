@@ -1,49 +1,43 @@
 --- a/.github/workflows/shared_evening_collection.yml
 +++ b/.github/workflows/shared_evening_collection.yml
-@@ -4,10 +4,18 @@
+@@ -3,8 +3,14 @@
+   schedule:
      # UTC 12:00 = Korea 21:00 = Ulaanbaatar 20:00.
      - cron: '0 12 * * 1-5'
+-    - cron: '7 12 * * 1-5'  # same window; one fallback subject to daily claim
    workflow_dispatch:
 +    inputs:
 +      trade_day:
-+        type: string
 +        required: true
++        type: string
 +      code_sha:
-+        type: string
 +        required: true
++        type: string
    pull_request:
      branches: [main]
      paths: ['shared_history_archive.py', 'test_shared_history_archive.py', 'source_http_evidence.py', 'test_source_http_evidence.py', '.github/workflows/shared_evening_collection.yml']
- permissions:
-+  actions: read
-   contents: read
- concurrency:
-   group: v1-evening-research-${{ github.ref }}-${{ github.event_name }}
-@@ -33,12 +41,26 @@
-       - uses: actions/setup-python@v5
-         with:
-           python-version: '3.12'
-+      - name: Require same-day execution right
-+        env:
-+          SESSION_DAY: ${{ vars.CERTIFIED_KRX_DAY }}
-+          APPROVED_SHA: ${{ vars.APPROVED_EVENING_SHA }}
-+          BUDGET_SECONDS: ${{ vars.EVENING_BUDGET_SECONDS }}
-+          ACTIONS_TOKEN: ${{ github.token }}
-+          CLAIM_TOKEN: ${{ secrets.EVENING_CLAIM_TOKEN }}
+@@ -16,7 +22,7 @@
+ jobs:
+   admission:
+     needs: validate
+-    if: github.ref == 'refs/heads/main' && github.event_name == 'schedule' && github.run_attempt == '1'
++    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && vars.EVENING_CLOCK_MODE == 'external' && github.actor == vars.EVENING_CLOCK_ACTOR)) && github.run_attempt == '1'
+     runs-on: ubuntu-latest
+     timeout-minutes: 3
+     permissions:
+@@ -31,8 +37,14 @@
+       - id: claim
+         env:
+           CLOUD_TOKEN: ${{ github.token }}
++          CLOCK_MODE: ${{ vars.EVENING_CLOCK_MODE }}
 +          CLOCK_ACTOR: ${{ vars.EVENING_CLOCK_ACTOR }}
++          APPROVED_SHA: ${{ vars.APPROVED_EVENING_SHA }}
++          SESSION_DAY: ${{ vars.CERTIFIED_KRX_DAY }}
++          BUDGET_SECONDS: ${{ vars.EVENING_BUDGET_SECONDS }}
+           SLOT: ${{ github.event.schedule }}
+-          PARENT_ID: ${{ inputs.scheduler_run_id }}
 +          INPUT_DAY: ${{ inputs.trade_day }}
 +          INPUT_SHA: ${{ inputs.code_sha }}
-+          SCHEDULE: ${{ github.event.schedule }}
-+          PARENT_ID: ${{ inputs.scheduler_run_id }}
-+        run: python evening_bridge.py v1 start
-       - name: Evening research source archive only
-         env:
-+          SESSION_DAY: ${{ vars.CERTIFIED_KRX_DAY }}
-           SOURCE_HTTP_EVIDENCE_DIR: evening_research_archive/http_failures
-         run: |
-           export SOURCE_CODE_SHA="$(git rev-parse HEAD)"
--          DAY="$(TZ=Asia/Seoul date +%F)"
-+          DAY="$SESSION_DAY"
-           python shared_history_archive.py --start-date "$DAY" --end-date "$DAY" \
-             --full-universe --confirm-full-market --workers 4 --out-dir evening_research_archive --enforce-window
-       - uses: actions/upload-artifact@v4
+         run: python3 -I cloud_admission.py v1
+   validate:
+     runs-on: ubuntu-latest

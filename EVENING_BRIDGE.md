@@ -1,3 +1,21 @@
+# 2026-12-16 | Independent clock handoff — review only
+운영 미설치. 이 PR만 병합해도 외부 실행기는 가동되지 않는다.
+12/15 KST 21~22시 GitHub Run 0건. 21:00, 21:07은 같은 schedule 서비스.
+Run 생성 전 원인은 미확정. 별도 장애: 기존 패치는 V1 적용 실패, V2 수동 이벤트 차단 및 start/full 이중 요청.
+현재 두 저장소 evening-execution-rights 존재, protected=false. 보호 및 쓰기 권한 실증 전 발송 금지.
+
+## 전환 조건 (별도 승인)
+- 전용 실행기, GitHub App 권한, 실행권 ref 보호와 create-only 제약, KRX 영업일, 실제 소요시간+기동 지연+여유부터 확인.
+- 승인 후 별도 배포에서만 evening_bridge.patch 적용. 21:00 기본 유지, 21:07 GitHub 예비 슬롯은 독립 시계로 교체. 병행 금지.
+- 발송기 CLOCK_MODE=external, GRACE_SECONDS=420, BUDGET_SECONDS(최소 1800, 21:59 이전 완료), SESSION_DAY, APPROVED_SHA, ACTIONS_TOKEN, CLAIM_TOKEN.
+- 수신기 변수 EVENING_CLOCK_MODE=external, EVENING_CLOCK_ACTOR(전용 App bot), CERTIFIED_KRX_DAY, APPROVED_EVENING_SHA, EVENING_BUDGET_SECONDS. 수신기 쓰기는 기존 github.token 사용.
+- 외부 실행기는 승인된 당일 21:07 KST에 send 한 번만. 21:20 이후 진입 금지. 발송 응답 불명 시 재발송 금지.
+- send.json은 발송권, cloud_admission.py만 start.json과 V2 full.json을 생성. 옛 start/full CLI 호출 금지.
+- 운영 전 dry check: python evening_bridge.py v1 preflight (GET only). 격리시험: python -m unittest test_cloud_admission test_evening_bridge test_bridge_git
+- 복구: 발송기 중지, 진행 중 권한 확인, 배포 변경 revert. 과거 claim 유지. 운영 검증은 실제 수집→Gate→잠금→백업 기준.
+- V1 shared는 원자료 보관 전용. V1.0 잠금 및 ETF 모델 변경 없음.
+
+## 이전 검토 기록 (과거 기준, 위 절차 우선)
 # Evening bridge — review only, NOT installed
 2026-12-15 | 대상: V1 Shared Evening Research Collection 및 V2 Scheduler.
 진단: 2026-10-29 이후 12/14 UTC까지 조회한 V2 schedule 31건 중 24건은
