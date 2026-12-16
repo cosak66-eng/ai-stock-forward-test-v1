@@ -38,7 +38,8 @@ def admit(kind, env, checkout, call=api, clock=lambda: dt.datetime.now(KST)):
     model = "v1" if kind == "v1" else "v2"
     repo = "cosak66-eng/ai-stock-forward-test-" + model
     owner, sha = env["GITHUB_RUN_ID"], env["GITHUB_SHA"]
-    event = "workflow_dispatch" if kind == "full" else "schedule"
+    rescue = kind != "full" and env["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+    event = "workflow_dispatch" if kind == "full" or rescue else "schedule"
     require(env["GITHUB_REPOSITORY"] == repo and env["GITHUB_REF"] == "refs/heads/main"
             and env["GITHUB_RUN_ATTEMPT"] == "1" and env["GITHUB_EVENT_NAME"] == event
             and re.fullmatch("[1-9][0-9]*", owner) and re.fullmatch("[a-f0-9]{40}", sha)
@@ -52,6 +53,18 @@ def admit(kind, env, checkout, call=api, clock=lambda: dt.datetime.now(KST)):
         require(start.weekday() < 5 and start <= t < latest, "outside admission budget")
         return t
     check()
+    def check_clock(actor, created):
+        require(env.get("CLOCK_MODE") == "external" and actor
+                and actor == env.get("CLOCK_ACTOR")
+                and actor != "github-actions[bot]"
+                and env.get("SESSION_DAY") == day and env.get("APPROVED_SHA") == sha
+                and start + dt.timedelta(minutes=7) <= created < latest,
+                "unapproved clock, day, SHA or time")
+        budget = int(env.get("BUDGET_SECONDS") or "0")
+        require(budget >= 1800 and check() + dt.timedelta(seconds=budget)
+                < start + dt.timedelta(minutes=59), "insufficient rescue budget")
+        require(read("send") == proof("trusted-clock"), "missing sender proof")
+
     def run(rid, role, trigger):
         row = call("GET", repo + "/actions/runs/" + rid)
         created = dt.datetime.fromisoformat(row["created_at"].replace("Z", "+00:00"))
@@ -60,24 +73,35 @@ def admit(kind, env, checkout, call=api, clock=lambda: dt.datetime.now(KST)):
                 and row["event"] == trigger and row["status"] == "in_progress"
                 and row["path"] == ".github/workflows/" + WORK[role]
                 and start <= created <= check(), "wrong run, date or source")
+        if trigger == "workflow_dispatch" and role != "full":
+            check_clock(row["actor"]["login"], created)
         return created
-    created = run(owner, kind, event)
     root = repo + "/contents/claims/" + model + "/" + day + "/"
     def read(phase):
         row = call("GET", root + phase + ".json?ref=" + RIGHTS)
         return json.loads(base64.b64decode(row["content"]))
     def proof(rid):
         return dict(owner=rid, trade_day=day, code_sha=sha)
+    created = run(owner, kind, event)
     if kind == "full":
         parent = env["PARENT_ID"]
-        require(env["GITHUB_ACTOR"] == "github-actions[bot]" and re.fullmatch("[1-9][0-9]*", parent)
-                and read("start") == proof(parent)
-                and run(parent, model, "schedule") <= created, "invalid scheduler parent")
+        require(env["GITHUB_ACTOR"] == "github-actions[bot]" and re.fullmatch("[1-9][0-9]*", parent), "invalid scheduler parent")
+        record = read("start")
+        via_clock = record == dict(proof(parent), trigger="workflow_dispatch")
+        require(via_clock or record == proof(parent), "wrong parent claim")
+        require(run(parent, model, "workflow_dispatch" if via_clock else "schedule")
+                <= created, "parent created after Full")
         phase = "full"
+    elif rescue:
+        require(env["GITHUB_ACTOR"] == env["CLOCK_ACTOR"]
+                and env.get("INPUT_DAY") == day and env.get("INPUT_SHA") == sha,
+                "wrong dispatch inputs")
+        phase = "start"
     else:
         cron = env["SLOT"]
         require(cron in ("0 12 * * 1-5", "7 12 * * 1-5"), "unknown schedule")
         if cron.startswith("7 "):
+            require(env.get("CLOCK_MODE") != "external", "external fallback selected")
             require(created >= start + dt.timedelta(minutes=7), "early fallback")
             history = call("GET", repo + "/actions/workflows/" + WORK[model] +
                            "/runs?branch=main&event=schedule&per_page=100&created=" +
@@ -89,11 +113,15 @@ def admit(kind, env, checkout, call=api, clock=lambda: dt.datetime.now(KST)):
     require(call("GET", repo + "/branches/main")["commit"]["sha"] == sha, "main advanced")
     check()
     # Single create without a file SHA. Conflicts and lost replies are terminal.
+    claim = proof(owner)
+    if rescue:
+        check_clock(env["GITHUB_ACTOR"], created)
+        claim["trigger"] = event
     body = dict(branch=RIGHTS, message=f"{model} {day} {phase} {owner}",
-                content=base64.b64encode(json.dumps(proof(owner)).encode()).decode())
+                content=base64.b64encode(json.dumps(claim).encode()).decode())
     result = call("PUT", root + phase + ".json", body)
-    require(result["commit"]["sha"] and read(phase) == proof(owner), "claim not verified")
-    print(json.dumps(dict(proof(owner), kind=kind, checked=check().isoformat(),
+    require(result["commit"]["sha"] and read(phase) == claim, "claim not verified")
+    print(json.dumps(dict(claim, kind=kind, checked=check().isoformat(),
                           created=created.isoformat(), claim=result["commit"]["sha"])))
     return day
 

@@ -69,8 +69,17 @@ def preflight(model, env, api=request):
         if info["state"] != "active" or info["path"] != path:
             raise RuntimeError("inactive workflow or wrong path")
         body = source(path)
-        if ("run: python evening_bridge.py " + model + " " + phase) not in [line.strip() for line in body.splitlines()]:
+        if phase == "start" and ("7 12 * * 1-5" in body or
+                not all(x in body for x in ("workflow_dispatch:", "inputs:", "trade_day:", "code_sha:"))):
+            raise RuntimeError("external clock receiver not installed")
+        role = "full" if phase == "full" else model
+        lines = {line.strip() for line in body.splitlines()}
+        if (f"run: python3 -I cloud_admission.py {role}" not in lines
+                or "CLOCK_MODE: ${{ vars.EVENING_CLOCK_MODE }}" not in lines
+                or "run: python evening_bridge.py " + model + " " + phase in lines):
             raise RuntimeError("execution guard not installed")
+    if source("cloud_admission.py").encode() != Path(__file__).with_name("cloud_admission.py").read_bytes():
+        raise RuntimeError("admission code differs")
     return {"model":model, "sha":sha, "read_check":"PASS", "write_permission":"NOT_TESTED"}
 
 
@@ -97,6 +106,11 @@ def run(model, phase, env, api=request, clock=lambda: dt.datetime.now(KST)):
     current = check()
     root = repo + "/actions/workflows/" + workflow
     token = env["ACTIONS_TOKEN"]
+    if phase == "send" and env.get("CLOCK_MODE") == "external":
+        if (env["GRACE_SECONDS"] != "420" or budget < 1800 or
+                current >= start + dt.timedelta(minutes=20) or
+                current + dt.timedelta(seconds=budget+60) >= end):
+            raise RuntimeError("outside rescue budget")
     # A distinct private orphan branch; absence is a hard stop, never initialize implicitly.
     claims = repo + "/contents/claims/" + model
     ref = "?ref=" + CLAIM_BRANCH
@@ -172,6 +186,9 @@ def run(model, phase, env, api=request, clock=lambda: dt.datetime.now(KST)):
         raise RuntimeError("claim not confirmed")
     now = check()
     if phase == "send":
+        if env.get("CLOCK_MODE") == "external" and (now.minute >= 20 or
+                now + dt.timedelta(seconds=budget+60) >= end):
+            raise RuntimeError("dispatch budget expired")
         status, _ = api("POST", root + "/dispatches", token, {"ref": "main", "inputs": expected})
         if status not in (200, 204):
             raise RuntimeError("unknown dispatch outcome")
@@ -181,6 +198,15 @@ def run(model, phase, env, api=request, clock=lambda: dt.datetime.now(KST)):
 
 if __name__ == "__main__":
     model, phase = sys.argv[1:]
+    if phase not in ("preflight", "send"):
+        raise ValueError("use cloud_admission.py for receiver claims")
+    if phase == "send":
+        if (os.environ.get("CLOCK_MODE") != "external" or os.environ.get("GRACE_SECONDS") != "420"
+                or int(os.environ["BUDGET_SECONDS"]) < 1800):
+            raise RuntimeError("external clock disabled or budget missing")
+        now = dt.datetime.now(KST)
+        if now.hour != 21 or not 7 <= now.minute < 20:
+            raise RuntimeError("outside rescue window")
     if phase in ("preflight", "send"):
         print(json.dumps(preflight(model, os.environ)))
     if phase != "preflight":
