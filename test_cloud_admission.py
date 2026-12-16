@@ -173,3 +173,60 @@ class ExternalClock(unittest.TestCase):
                 run(model, "send", config, transport, lambda:self.mock.now)
         self.assertEqual(len(sent),2)
         self.assertTrue(self.mock.go("full",3,PARENT_ID="2",**self.env))
+
+class Wake(unittest.TestCase):
+    def setUp(self):
+        self.f = Admission()
+        self.f.setUp()
+        original = self.f.api
+        self.actor = 338721708
+        def api(method, path, body=None):
+            if "per_page" in path and not self.f.busy:
+                return dict(total_count=0, workflow_runs=[])
+            row = original(method,path,body)
+            if path.endswith("/runs/4"):
+                row.update(event="push",head_branch="evening-wake/2026-12-15",
+                           actor=dict(login="cosak66-eng",id=self.actor))
+            return row
+        self.f.api = api
+
+    def wake(self,role="v2",**extra):
+        env = dict(GITHUB_EVENT_NAME="push",GITHUB_ACTOR="cosak66-eng",
+                   GITHUB_REF="refs/heads/evening-wake/2026-12-15",WAKE_CREATED="true")
+        return self.f.go(role,4,**(env|extra))
+
+    def test_handoff(self):
+        self.assertTrue(self.wake("v1"))
+        self.assertTrue(self.wake())
+        self.assertFalse(self.f.go("full",3))
+        self.assertTrue(self.f.go("full",3,PARENT_ID="4"))
+        self.assertFalse(self.f.go("full",3,PARENT_ID="4"))
+
+    def test_race(self):
+        with ThreadPoolExecutor(8) as ex:
+            results=list(ex.map(lambda i:self.wake() if i%2 else self.f.go("v2",1),range(16)))
+        self.assertEqual(sum(results),1)
+
+    def test_closed(self):
+        for args in [dict(WAKE_CREATED="false"),dict(GITHUB_ACTOR="other"),
+                     dict(GITHUB_REF="refs/heads/evening-wake/2026-12-14"),dict(GITHUB_RUN_ATTEMPT="2")]:
+            self.assertFalse(self.wake(**args))
+        self.actor=99
+        self.assertFalse(self.wake())
+        self.actor=338721708
+        self.f.busy=True
+        self.assertFalse(self.wake())
+        self.assertFalse(self.f.files)
+
+    def test_time(self):
+        for m in (6,12,15):
+            self.f.now=self.f.created=self.f.now.replace(minute=m)
+            self.assertFalse(self.wake())
+        self.assertFalse(self.f.files)
+
+    def test_unknown_reply(self):
+        self.f.lose=True
+        self.assertFalse(self.wake())
+        self.f.lose=False
+        self.assertFalse(self.f.go("v2",1))
+        self.assertFalse(self.wake())

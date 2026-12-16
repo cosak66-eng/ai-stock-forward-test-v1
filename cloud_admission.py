@@ -39,15 +39,18 @@ def admit(kind, env, checkout, call=api, clock=lambda: dt.datetime.now(KST)):
     repo = "cosak66-eng/ai-stock-forward-test-" + model
     owner, sha = env["GITHUB_RUN_ID"], env["GITHUB_SHA"]
     rescue = kind != "full" and env["GITHUB_EVENT_NAME"] == "workflow_dispatch"
-    event = "workflow_dispatch" if kind == "full" or rescue else "schedule"
-    require(env["GITHUB_REPOSITORY"] == repo and env["GITHUB_REF"] == "refs/heads/main"
+    wake = kind != "full" and env["GITHUB_EVENT_NAME"] == "push"
+    day = clock().astimezone(KST).date().isoformat()
+    branch = "evening-wake/" + day
+    event = "push" if wake else "workflow_dispatch" if kind == "full" or rescue else "schedule"
+    require(env["GITHUB_REPOSITORY"] == repo and env["GITHUB_REF"] == "refs/heads/" + (branch if wake else "main")
             and env["GITHUB_RUN_ATTEMPT"] == "1" and env["GITHUB_EVENT_NAME"] == event
             and re.fullmatch("[1-9][0-9]*", owner) and re.fullmatch("[a-f0-9]{40}", sha)
             and sha == checkout, "untrusted event, attempt or checkout")
     now = clock().astimezone(KST)
-    day = now.date().isoformat()
+    require(day == now.date().isoformat(), "day changed")
     start = now.replace(hour=21, minute=0, second=0, microsecond=0)
-    latest = start + dt.timedelta(minutes=20 if kind != "full" else 25)
+    latest = start + dt.timedelta(minutes=15 if wake else 20 if kind != "full" else 25)
     def check():
         t = clock().astimezone(KST)
         require(start.weekday() < 5 and start <= t < latest, "outside admission budget")
@@ -69,10 +72,14 @@ def admit(kind, env, checkout, call=api, clock=lambda: dt.datetime.now(KST)):
         row = call("GET", repo + "/actions/runs/" + rid)
         created = dt.datetime.fromisoformat(row["created_at"].replace("Z", "+00:00"))
         require(row["id"] == int(rid) and row["run_attempt"] == 1
-                and row["head_sha"] == sha and row["head_branch"] == "main"
+                and row["head_sha"] == sha and row["head_branch"] == (branch if trigger == "push" else "main")
                 and row["event"] == trigger and row["status"] == "in_progress"
                 and row["path"] == ".github/workflows/" + WORK[role]
                 and start <= created <= check(), "wrong run, date or source")
+        if trigger == "push":
+            require(row["actor"]["id"] == 338721708 and row["actor"]["login"] == "cosak66-eng"
+                    and start + dt.timedelta(minutes=7) <= created < start + dt.timedelta(minutes=12),
+                    "wrong wake actor or window")
         if trigger == "workflow_dispatch" and role != "full":
             check_clock(row["actor"]["login"], created)
         return created
@@ -88,10 +95,20 @@ def admit(kind, env, checkout, call=api, clock=lambda: dt.datetime.now(KST)):
         require(env["GITHUB_ACTOR"] == "github-actions[bot]" and re.fullmatch("[1-9][0-9]*", parent), "invalid scheduler parent")
         record = read("start")
         via_clock = record == dict(proof(parent), trigger="workflow_dispatch")
-        require(via_clock or record == proof(parent), "wrong parent claim")
-        require(run(parent, model, "workflow_dispatch" if via_clock else "schedule")
+        via_wake = record == dict(proof(parent), trigger="push")
+        require(via_wake or via_clock or record == proof(parent), "wrong parent claim")
+        require(run(parent, model, "push" if via_wake else "workflow_dispatch" if via_clock else "schedule")
                 <= created, "parent created after Full")
         phase = "full"
+    elif wake:
+        require(env.get("WAKE_CREATED") == "true" and env.get("GITHUB_ACTOR") == "cosak66-eng"
+                and env.get("CLOCK_MODE") != "external", "not a fresh automatic wake")
+        history = call("GET", repo + "/actions/workflows/" + WORK[model] +
+                       "/runs?branch=main&event=schedule&per_page=100&created=" +
+                       day + "T12:00:00Z.." + day + "T12:59:59Z")
+        require(history["total_count"] == 0 and history["workflow_runs"] == [],
+                "native run already present or ambiguous")
+        phase = "start"
     elif rescue:
         require(env["GITHUB_ACTOR"] == env["CLOCK_ACTOR"]
                 and env.get("INPUT_DAY") == day and env.get("INPUT_SHA") == sha,
@@ -114,6 +131,8 @@ def admit(kind, env, checkout, call=api, clock=lambda: dt.datetime.now(KST)):
     check()
     # Single create without a file SHA. Conflicts and lost replies are terminal.
     claim = proof(owner)
+    if wake:
+        claim["trigger"] = event
     if rescue:
         check_clock(env["GITHUB_ACTOR"], created)
         claim["trigger"] = event

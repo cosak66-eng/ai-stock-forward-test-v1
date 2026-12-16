@@ -1,7 +1,7 @@
 name: Offline evening handoff checks
 on:
   push:
-    branches: ['fix/evening-clock-handoff-20261216']
+    branches: ['fix/evening-clock-handoff-20261216', 'fix/free-wake-20261216*']
 permissions:
   contents: read
 jobs:
