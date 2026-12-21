@@ -2,6 +2,17 @@ import tempfile,unittest
 from pathlib import Path
 from market_crosscheck import make_row,compare_primary,optional_csv,code,integer
 class Tests(unittest.TestCase):
+ def test_dated_rows_are_not_missing_or_backfilled(self):
+  from unittest.mock import patch
+  from market_crosscheck import naver_dated_samples
+  rows = [{}, {'tradingDateKst':'2026-02-30'},
+          {'tradingDateKst':'2026-12-18','closingPrice':7,'tradingVolume':3,'tradingValue':20}]
+  with patch('market_crosscheck.get_json',return_value={'items':rows}):
+   out, audit = naver_dated_samples('20261219',sample=['005930'])
+   self.assertEqual(out,{})
+   self.assertEqual(audit['other_dates'],{'20261218':1})
+   self.assertEqual((audit['undated_rows'],audit['invalid_date_rows']),(1,1))
+   self.assertEqual(naver_dated_samples('20261218',sample=['005930'])[0]['005930']['trading_value'],20)
  def setUp(self):
   self.a=make_row('005930','20261013','NAVER',70000,1000,70000000)
   self.b=dict(self.a,source='DAUM')

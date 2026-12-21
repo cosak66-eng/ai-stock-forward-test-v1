@@ -98,7 +98,8 @@ def naver_dated_samples(date, evidence_dir=None, sample=SAMPLE):
     """
     rows = {}
     metadata = {'route': 'NAVER_ITEMS_V2_DAILY_PRICES', 'requests': 0,
-                'undated_rows': 0, 'errors': {}, 'regular_session_proven': False}
+                'undated_rows': 0, 'invalid_date_rows': 0, 'other_date_rows': 0,
+                'other_dates': {}, 'errors': {}, 'regular_session_proven': False}
     for ticker in sample:
         if code(ticker) != ticker:
             raise ValueError('Invalid diagnostic ticker')
@@ -114,9 +115,22 @@ def naver_dated_samples(date, evidence_dir=None, sample=SAMPLE):
             if not isinstance(payload, dict) or not isinstance(payload.get('items'), list):
                 raise ValueError('Unexpected NAVER daily schema')
             for raw in payload['items']:
-                day = str(raw.get('tradingDateKst') or '').replace('-', '')
-                if day != date:
+                stamp = raw.get('tradingDateKst')
+                if stamp is None or stamp == '':
                     metadata['undated_rows'] += 1
+                    continue
+                try:
+                    if not re.fullmatch(r'[0-9]{4}(-?)[0-9]{2}\1[0-9]{2}', str(stamp)):
+                        raise ValueError('Malformed date')
+                    day = str(stamp).replace('-', '')
+                    datetime.strptime(day, '%Y%m%d')
+                except ValueError:
+                    metadata['invalid_date_rows'] += 1
+                    continue
+                if day != date:
+                    metadata['other_date_rows'] += 1
+                    counts = metadata['other_dates']
+                    counts[day] = counts.get(day, 0) + 1
                     continue
                 row = make_row(ticker, day, 'NAVER', raw.get('closingPrice'),
                                raw.get('tradingVolume'), raw.get('tradingValue'))
