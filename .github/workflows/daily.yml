@@ -72,36 +72,33 @@ jobs:
           retention-days: 90
           if-no-files-found: warn
 
-      - name: Commit scheduled data or manual diagnostic log
-        if: always()
+      - name: Commit successful scheduled data only
+        if: success() && github.event_name == 'schedule' && steps.collector.outcome == 'success'
         shell: bash
         run: |
-          if [ ! -d output ] || [ "$(find output -type f | head -n 1)" = "" ]; then
-            echo "No output to persist."
-            exit 0
-          fi
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
 
+          folder = Path("output")
+          status = json.loads((folder / "latest_status.json").read_text())
+          run = os.environ["GITHUB_RUN_ID"]
+          attempt = os.environ["GITHUB_RUN_ATTEMPT"]
+          evidence = json.loads((folder / f"run_evidence_{run}_{attempt}.json").read_text())
+          if (status.get("manifest_present") is not True or status.get("pass") is not True or str(evidence.get("run_id")) != run
+                  or evidence.get("code_sha") != os.environ["GITHUB_SHA"]
+                  or str(evidence.get("run_attempt")) != attempt):
+              raise SystemExit("Refusing incomplete or mismatched scheduled output")
+          PY
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            mkdir -p data
-            cp -f output/* data/ || true
-            git add data
-          else
-            mkdir -p run_logs
-            cp -f output/* run_logs/ || true
-            git add run_logs
-          fi
-
+          mkdir -p data
+          find output -maxdepth 1 -type f -exec cp -t data -- {} +
+          git add data
           if git diff --cached --quiet; then
-            echo "No changes to commit."
             exit 0
           fi
-
           git commit -m "data: controlled V1.0 collector $(date +'%Y-%m-%d %H:%M:%S')"
-
-          # A previous queued run may have committed after this run was triggered.
-          # Rebase onto the newest main before push to avoid non-fast-forward errors.
-          git pull --rebase origin main
           git push origin HEAD:main
