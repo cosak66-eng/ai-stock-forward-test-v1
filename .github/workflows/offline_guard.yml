@@ -1,0 +1,19 @@
+name: Daily publication offline regression
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/daily.yml'
+      - 'test_daily_publish.py'
+      - '.github/workflows/offline_guard.yml'
+permissions:
+  contents: read
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: git rev-parse HEAD
+      - run: python3 -m unittest -v test_daily_publish
