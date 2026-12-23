@@ -4,10 +4,10 @@
   "collector_revision": "FREEWEB-1.2.8-KRX21",
   "schema_version": "V10-DATA-1.2",
   "shared_collector_version": "COMMON-MARKET-DATA-0.1.2",
-  "asof_date": "20261223",
+  "asof_date": "20261224",
   "error": "EARLY_RUN_TOO_EARLY",
-  "collected_at_kst": "2026-12-23T04:03:51.197791+09:00",
-  "runner_started_kst": "2026-12-23T04:03:51.197769+09:00",
-  "planned_wait_seconds": 60968.802,
+  "collected_at_kst": "2026-12-24T03:54:16.344489+09:00",
+  "runner_started_kst": "2026-12-24T03:54:16.344466+09:00",
+  "planned_wait_seconds": 61543.656,
   "required_window_kst": "21:00:00–22:00:00"
 }
